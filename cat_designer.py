@@ -240,34 +240,587 @@ def create_flat_ellipse_mesh(segments=32, reverse=False):
     )
 
 
+def create_curved_tail_mesh(control_points, radius=0.09, segments=12):
+    points = np.asarray(control_points, dtype=np.float64)
+    centers = []
+    for index in range(len(points) - 1):
+        p0 = points[max(index - 1, 0)]
+        p1 = points[index]
+        p2 = points[index + 1]
+        p3 = points[min(index + 2, len(points) - 1)]
+        for step in range(8):
+            t = step / 8
+            centers.append(
+                0.5 * (
+                    2 * p1
+                    + (-p0 + p2) * t
+                    + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t ** 2
+                    + (-p0 + 3 * p1 - 3 * p2 + p3) * t ** 3
+                )
+            )
+    centers.append(points[-1])
+    centers = np.asarray(centers)
+
+    vertices = []
+    normals = []
+    for index, center in enumerate(centers):
+        previous = centers[max(index - 1, 0)]
+        following = centers[min(index + 1, len(centers) - 1)]
+        tangent = following - previous
+        tangent /= max(np.linalg.norm(tangent), 1e-8)
+        reference = np.asarray((0, 0, 1), dtype=np.float64)
+        normal = np.cross(tangent, reference)
+        if np.linalg.norm(normal) < 1e-8:
+            reference = np.asarray((0, 1, 0), dtype=np.float64)
+            normal = np.cross(tangent, reference)
+        normal /= np.linalg.norm(normal)
+        binormal = np.cross(tangent, normal)
+        progress = index / max(len(centers) - 1, 1)
+        local_radius = radius * (0.85 + 0.22 * math.sin(math.pi * progress))
+        for side in range(segments):
+            angle = 2 * math.pi * side / segments
+            radial = math.cos(angle) * normal + math.sin(angle) * binormal
+            vertices.append(center + local_radius * radial)
+            normals.append(radial)
+
+    triangles = []
+    for row in range(len(centers) - 1):
+        for side in range(segments):
+            current = row * segments + side
+            next_side = row * segments + (side + 1) % segments
+            next_row = (row + 1) * segments + side
+            next_corner = (row + 1) * segments + (side + 1) % segments
+            triangles.extend(
+                ((current, next_side, next_row),
+                 (next_side, next_corner, next_row)),
+            )
+
+    mesh = Mesh(
+        vertices=np.asarray(vertices).tolist(),
+        triangles=triangles,
+        normals=np.asarray(normals).tolist(),
+    )
+    mesh.setTwoSided(True)
+    return mesh
+
+
+def create_food_bowl_mesh(segments=48):
+    profile = (
+        (0.24, 0.02),
+        (0.31, 0.035),
+        (0.39, 0.12),
+        (0.45, 0.2),
+        (0.41, 0.21),
+        (0.37, 0.16),
+        (0.29, 0.1),
+        (0.16, 0.07),
+    )
+    vertices = []
+    normals = []
+    for ring_index, (radius, height) in enumerate(profile):
+        inner_surface = ring_index >= 4
+        rim_surface = ring_index in (3, 4)
+        for segment in range(segments):
+            angle = 2 * math.pi * segment / segments
+            cosine, sine = math.cos(angle), math.sin(angle)
+            vertices.append((radius * cosine, height, radius * sine))
+            if rim_surface:
+                normal = (0, 1, 0)
+            elif inner_surface:
+                normal = (-cosine * 0.8, 0.6, -sine * 0.8)
+            else:
+                normal = (cosine * 0.8, -0.6, sine * 0.8)
+            normals.append(normal)
+
+    bottom_center = len(vertices)
+    vertices.append((0, profile[0][1], 0))
+    normals.append((0, -1, 0))
+    inside_center = len(vertices)
+    vertices.append((0, 0.065, 0))
+    normals.append((0, 1, 0))
+    triangles = []
+    for ring in range(len(profile) - 1):
+        inner_start = ring * segments
+        outer_start = (ring + 1) * segments
+        for segment in range(segments):
+            next_segment = (segment + 1) % segments
+            triangles.extend(
+                (
+                    (inner_start + segment,
+                     outer_start + segment,
+                     outer_start + next_segment),
+                    (inner_start + segment,
+                     outer_start + next_segment,
+                     inner_start + next_segment),
+                )
+            )
+    last_ring = (len(profile) - 1) * segments
+    for segment in range(segments):
+        next_segment = (segment + 1) % segments
+        triangles.extend(
+            (
+                (bottom_center, segment, next_segment),
+                (inside_center, last_ring + next_segment,
+                 last_ring + segment),
+            )
+        )
+
+    mesh = Mesh(
+        vertices=vertices,
+        triangles=triangles,
+        normals=normals,
+    )
+    mesh.setTwoSided(True)
+    return mesh
+
+
+def create_helical_rope_mesh(turns=20, height=1.15, radius=0.18):
+    ring_segments = 8
+    path_segments = turns * 12
+    tube_radius = 0.018
+    vertices = []
+    normals = []
+    for path_index in range(path_segments + 1):
+        progress = path_index / path_segments
+        angle = 2 * math.pi * turns * progress
+        cosine, sine = math.cos(angle), math.sin(angle)
+        tangent = np.asarray(
+            (
+                -radius * sine * 2 * math.pi * turns,
+                height,
+                radius * cosine * 2 * math.pi * turns,
+            ),
+            dtype=float,
+        )
+        tangent /= np.linalg.norm(tangent)
+        radial = np.asarray((cosine, 0, sine), dtype=float)
+        vertical = np.cross(tangent, radial)
+        vertical /= np.linalg.norm(vertical)
+        center = np.asarray(
+            (radius * cosine, height * progress, radius * sine),
+            dtype=float,
+        )
+        for ring_index in range(ring_segments):
+            ring_angle = 2 * math.pi * ring_index / ring_segments
+            normal = radial * math.cos(ring_angle) + vertical * math.sin(ring_angle)
+            point = center + normal * tube_radius
+            vertices.append(tuple(float(value) for value in point))
+            normals.append(tuple(float(value) for value in normal))
+
+    triangles = []
+    for path_index in range(path_segments):
+        current_ring = path_index * ring_segments
+        next_ring = (path_index + 1) * ring_segments
+        for ring_index in range(ring_segments):
+            next_index = (ring_index + 1) % ring_segments
+            current = current_ring + ring_index
+            next_path = next_ring + ring_index
+            next_ring_vertex = current_ring + next_index
+            next_corner = next_ring + next_index
+            triangles.extend(
+                (
+                    (current, next_corner, next_path),
+                    (current, next_ring_vertex, next_corner),
+                )
+            )
+
+    mesh = Mesh(
+        vertices=vertices,
+        triangles=triangles,
+        normals=normals,
+    )
+    mesh.setTwoSided(True)
+    return mesh
+
+
+def create_rounded_platform_mesh(width, depth, height, corner_radius=0.16):
+    corner_segments = 8
+    half_width = width / 2
+    half_depth = depth / 2
+    corners = (
+        (half_width - corner_radius, half_depth - corner_radius, 0),
+        (-half_width + corner_radius, half_depth - corner_radius, 90),
+        (-half_width + corner_radius, -half_depth + corner_radius, 180),
+        (half_width - corner_radius, -half_depth + corner_radius, 270),
+    )
+    contour = []
+    for center_x, center_z, start_angle in corners:
+        for segment in range(corner_segments + 1):
+            angle = math.radians(
+                start_angle + 90 * segment / corner_segments,
+            )
+            cosine, sine = math.cos(angle), math.sin(angle)
+            contour.append(
+                (
+                    center_x + corner_radius * cosine,
+                    center_z + corner_radius * sine,
+                    cosine,
+                    sine,
+                )
+            )
+
+    vertices = []
+    normals = []
+    triangles = []
+    count = len(contour)
+    for y in (0, height):
+        for x, z, normal_x, normal_z in contour:
+            vertices.append((x, y, z))
+            normals.append((normal_x, 0, normal_z))
+    for index in range(count):
+        next_index = (index + 1) % count
+        triangles.extend(
+            (
+                (index, next_index, count + index),
+                (next_index, count + next_index, count + index),
+            )
+        )
+
+    top_center = len(vertices)
+    vertices.append((0, height, 0))
+    normals.append((0, 1, 0))
+    top_ring = len(vertices)
+    for x, z, _, _ in contour:
+        vertices.append((x, height, z))
+        normals.append((0, 1, 0))
+    bottom_center = len(vertices)
+    vertices.append((0, 0, 0))
+    normals.append((0, -1, 0))
+    bottom_ring = len(vertices)
+    for x, z, _, _ in contour:
+        vertices.append((x, 0, z))
+        normals.append((0, -1, 0))
+    for index in range(count):
+        next_index = (index + 1) % count
+        triangles.extend(
+            (
+                (top_center, top_ring + next_index, top_ring + index),
+                (bottom_center, bottom_ring + index, bottom_ring + next_index),
+            )
+        )
+
+    mesh = Mesh(vertices=vertices, triangles=triangles, normals=normals)
+    mesh.setTwoSided(True)
+    return mesh
+
+
+def create_open_tunnel_mesh(
+    length=0.92,
+    outer_radius=0.43,
+    inner_radius=0.34,
+    radial_segments=40,
+    axial_segments=8,
+):
+    vertices = []
+    normals = []
+    ring_size = (axial_segments + 1) * radial_segments
+    for radius, normal_sign in (
+        (outer_radius, 1),
+        (inner_radius, -1),
+    ):
+        for axial_index in range(axial_segments + 1):
+            z = length * axial_index / axial_segments
+            for segment in range(radial_segments):
+                angle = 2 * math.pi * segment / radial_segments
+                cosine, sine = math.cos(angle), math.sin(angle)
+                vertices.append((radius * cosine, radius * sine, z))
+                normals.append(
+                    (normal_sign * cosine, normal_sign * sine, 0),
+                )
+
+    triangles = []
+    for surface in range(2):
+        start = surface * ring_size
+        for axial_index in range(axial_segments):
+            current_ring = start + axial_index * radial_segments
+            next_ring = current_ring + radial_segments
+            for segment in range(radial_segments):
+                next_segment = (segment + 1) % radial_segments
+                current = current_ring + segment
+                next_angle = current_ring + next_segment
+                next_axial = next_ring + segment
+                next_corner = next_ring + next_segment
+                if surface == 0:
+                    triangles.extend(
+                        (
+                            (current, next_corner, next_axial),
+                            (current, next_angle, next_corner),
+                        )
+                    )
+                else:
+                    triangles.extend(
+                        (
+                            (current, next_axial, next_corner),
+                            (current, next_corner, next_angle),
+                        )
+                    )
+
+    mesh = Mesh(vertices=vertices, triangles=triangles, normals=normals)
+    mesh.setTwoSided(True)
+    return mesh
+
+
+def create_torus_mesh(
+    ring_radius,
+    tube_radius=0.025,
+    ring_segments=40,
+    tube_segments=8,
+):
+    vertices = []
+    normals = []
+    for ring_index in range(ring_segments):
+        ring_angle = 2 * math.pi * ring_index / ring_segments
+        cosine, sine = math.cos(ring_angle), math.sin(ring_angle)
+        for tube_index in range(tube_segments):
+            tube_angle = 2 * math.pi * tube_index / tube_segments
+            tube_cosine = math.cos(tube_angle)
+            tube_sine = math.sin(tube_angle)
+            normal = (
+                tube_cosine * cosine,
+                tube_sine,
+                tube_cosine * sine,
+            )
+            vertices.append(
+                (
+                    (ring_radius + tube_radius * tube_cosine) * cosine,
+                    tube_radius * tube_sine,
+                    (ring_radius + tube_radius * tube_cosine) * sine,
+                )
+            )
+            normals.append(normal)
+
+    triangles = []
+    for ring_index in range(ring_segments):
+        next_ring = (ring_index + 1) % ring_segments
+        for tube_index in range(tube_segments):
+            next_tube = (tube_index + 1) % tube_segments
+            current = ring_index * tube_segments + tube_index
+            along_ring = next_ring * tube_segments + tube_index
+            along_tube = ring_index * tube_segments + next_tube
+            corner = next_ring * tube_segments + next_tube
+            triangles.extend(
+                (
+                    (current, along_ring, corner),
+                    (current, corner, along_tube),
+                )
+            )
+
+    mesh = Mesh(vertices=vertices, triangles=triangles, normals=normals)
+    mesh.setTwoSided(True)
+    return mesh
+
+
+def create_hammock_mesh(width=1.05, depth=0.64, sag=0.32):
+    width_segments = 18
+    depth_segments = 10
+    vertices = []
+    normals = []
+    for width_index in range(width_segments + 1):
+        u = width_index / width_segments
+        x = (u - 0.5) * width
+        y = -sag * math.sin(math.pi * u)
+        derivative = -sag * math.pi * math.cos(math.pi * u) / width
+        normal = np.asarray((-derivative, 1, 0), dtype=float)
+        normal /= np.linalg.norm(normal)
+        for depth_index in range(depth_segments + 1):
+            v = depth_index / depth_segments
+            z = (v - 0.5) * depth
+            vertices.append((x, y, z))
+            normals.append(tuple(float(value) for value in normal))
+
+    triangles = []
+    row_size = depth_segments + 1
+    for width_index in range(width_segments):
+        for depth_index in range(depth_segments):
+            current = width_index * row_size + depth_index
+            next_depth = current + 1
+            next_width = current + row_size
+            next_corner = next_width + 1
+            triangles.extend(
+                (
+                    (current, next_depth, next_width),
+                    (next_width, next_depth, next_corner),
+                )
+            )
+
+    mesh = Mesh(vertices=vertices, triangles=triangles, normals=normals)
+    mesh.setTwoSided(True)
+    return mesh
+
+
+def create_square_panel_with_circular_hole_mesh(
+    width,
+    height,
+    hole_radius,
+    thickness=0.06,
+    segments=48,
+):
+    vertices = []
+    normals = []
+    triangles = []
+    for z, normal_sign in (
+        (-thickness / 2, -1),
+        (thickness / 2, 1),
+    ):
+        ring_start = len(vertices)
+        for radius, is_outer in (
+            (hole_radius, False),
+            (0, True),
+        ):
+            for segment in range(segments):
+                angle = 2 * math.pi * segment / segments
+                cosine, sine = math.cos(angle), math.sin(angle)
+                if is_outer:
+                    scale = min(
+                        (width / 2) / max(abs(cosine), 1e-8),
+                        (height / 2) / max(abs(sine), 1e-8),
+                    )
+                    x, y = scale * cosine, scale * sine
+                else:
+                    x, y = radius * cosine, radius * sine
+                vertices.append((x, y, z))
+                normals.append((0, 0, normal_sign))
+        inner_start = ring_start
+        outer_start = ring_start + segments
+        for segment in range(segments):
+            next_segment = (segment + 1) % segments
+            inner = inner_start + segment
+            inner_next = inner_start + next_segment
+            outer = outer_start + segment
+            outer_next = outer_start + next_segment
+            if normal_sign > 0:
+                triangles.extend(
+                    (
+                        (inner, outer, outer_next),
+                        (inner, outer_next, inner_next),
+                    )
+                )
+            else:
+                triangles.extend(
+                    (
+                        (inner, outer_next, outer),
+                        (inner, inner_next, outer_next),
+                    )
+                )
+
+    front_start = segments * 2
+    back_start = 0
+    for ring_index in range(2):
+        current_start = back_start + ring_index * segments
+        next_start = front_start + ring_index * segments
+        for segment in range(segments):
+            next_segment = (segment + 1) % segments
+            current = current_start + segment
+            current_next = current_start + next_segment
+            next_layer = next_start + segment
+            next_layer_next = next_start + next_segment
+            if ring_index == 0:
+                triangles.extend(
+                    (
+                        (current, next_layer_next, next_layer),
+                        (current, current_next, next_layer_next),
+                    )
+                )
+            else:
+                triangles.extend(
+                    (
+                        (current, next_layer, next_layer_next),
+                        (current, next_layer_next, current_next),
+                    )
+                )
+
+    mesh = Mesh(vertices=vertices, triangles=triangles, normals=normals)
+    mesh.setTwoSided(True)
+    return mesh
+
+
+def create_glass_hemisphere_mesh(
+    radius=0.56,
+    radial_segments=40,
+    hemisphere_segments=12,
+):
+    vertices = []
+    normals = []
+    for hemisphere_index in range(hemisphere_segments + 1):
+        angle = math.pi / 2 * hemisphere_index / hemisphere_segments
+        ring_radius = radius * math.cos(angle)
+        y = -radius * math.sin(angle)
+        for segment in range(radial_segments):
+            ring_angle = 2 * math.pi * segment / radial_segments
+            cosine, sine = math.cos(ring_angle), math.sin(ring_angle)
+            vertices.append(
+                (ring_radius * cosine, y, ring_radius * sine),
+            )
+            normals.append(
+                (
+                    math.cos(angle) * cosine,
+                    -math.sin(angle),
+                    math.cos(angle) * sine,
+                )
+            )
+
+    triangles = []
+    for hemisphere_index in range(hemisphere_segments):
+        current_ring = hemisphere_index * radial_segments
+        next_ring = current_ring + radial_segments
+        for segment in range(radial_segments):
+            next_segment = (segment + 1) % radial_segments
+            current = current_ring + segment
+            next_angle = current_ring + next_segment
+            next_hemisphere = next_ring + segment
+            next_corner = next_ring + next_segment
+            triangles.extend(
+                (
+                    (current, next_angle, next_hemisphere),
+                    (next_angle, next_corner, next_hemisphere),
+                )
+            )
+
+    mesh = Mesh(vertices=vertices, triangles=triangles, normals=normals)
+    mesh.setTwoSided(True)
+    return mesh
+
+
 class CatDesigner(Entity):
     def __init__(self):
         super().__init__(name="cat_designer_controller")
 
         self.colors = {
-            "fur": "#747474",
-            "eye": "#C9E68D",
-            "pupil": "#050505",
-            "nose": "#E798D7",
-            "inner_ear": "#F5A4A1",
+            "fur": "#A7ADB2",
+            "eye": "#B98A55",
+            "pupil": "#171311",
+            "nose": "#D98991",
+            "inner_ear": "#D9979B",
         }
         self.color_parts = {name: [] for name in self.colors}
         self.pattern_parts = []
         self.color_swatches = {}
         self.pupils = []
+        self.legs = []
+        self.tail_root = None
+        self.cat_accessories = []
         self.heart_particles = []
         self.heart_cooldown = 0
         self.head_rotation_target = 0
         self.rotation_drag_active = False
+        self.walk_state = "IDLE"
+        self.walk_target = None
+        self.walk_state_timer = random.uniform(1.2, 3.0)
+        self.walk_speed = 0.65
+        self.walk_turn_response = 5.0
+        self.walk_phase = 0.0
+        self.walk_blend = 0.0
+        self.walk_clock = 0.0
+        self.head_base_pitch = -4
+        self.walk_bounds = (1.0, 4.4, -4.2, 2.125)
+        self.cat_floor_y = 0.08
 
-        self.cat_zoom = 1.0
-        self.cat_zoom_min = 0.5
-        self.cat_zoom_max = 2.0
-        self.cat_base_scale = 2.3
+        self.cat_base_scale = 1.05
+        self.initial_cat_rotation = 22
         self.pupil_shapes = ["원본", "세로", "둥근", "작은 점"]
         self.patterns = ["단색", "줄무늬", "점무늬", "삼색"]
         self.pupil_shape = "원본"
-        self.pattern = "단색"
+        self.pattern = "줄무늬"
         try:
             self.schedules = self.load_schedules()
         except (OSError, ValueError) as error:
@@ -292,10 +845,10 @@ class CatDesigner(Entity):
         camera.look_at((0.2, 2.0, 1.4))
         camera.fov = 52
 
-        AmbientLight(color=color.rgba(0.78, 0.78, 0.78, 1))
+        AmbientLight(color=color.rgba(0.64, 0.64, 0.64, 1))
         DirectionalLight(
-            shadows=False,
-            color=color.rgba(0.72, 0.72, 0.72, 1),
+            shadows=True,
+            color=color.rgba(0.9, 0.9, 0.9, 1),
             rotation=(35, -35, 0),
         )
 
@@ -313,6 +866,7 @@ class CatDesigner(Entity):
         self.build_window()
         self.build_wall_picture()
         self.build_plant()
+        self.build_cat_accessories()
 
     def add_room_part(self, model, position, scale, color_hex, rotation=(0, 0, 0)):
         return Entity(
@@ -423,6 +977,421 @@ class CatDesigner(Entity):
         ):
             self.add_room_part("sphere", position, scale, leaf_color)
 
+    def add_cat_accessory_part(
+        self,
+        model,
+        position,
+        scale,
+        color_hex,
+        rotation=(0, 0, 0),
+    ):
+        part = self.add_room_part(
+            model,
+            position,
+            scale,
+            color_hex,
+            rotation=rotation,
+        )
+        self.cat_accessories.append(part)
+        return part
+
+    def build_cat_accessories(self):
+        self.build_food_bowl(3.0, -5.5)
+        self.build_litter_box(5.3, -5.2)
+        self.build_cat_tree(-0.2, 3.4)
+
+    def build_food_bowl(self, x, z):
+        self.add_cat_accessory_part(
+            Cylinder(resolution=32),
+            (x, 0.045, z),
+            (0.66, 0.09, 0.66),
+            "#8D6651",
+        )
+        self.add_cat_accessory_part(
+            create_food_bowl_mesh(),
+            (x, 0.025, z),
+            (1, 1, 1),
+            "#DCCAB4",
+        )
+        for offset_x, offset_z, size in (
+            (-0.2, -0.06, 0.055), (-0.12, -0.17, 0.05),
+            (0.01, -0.2, 0.06), (0.18, -0.11, 0.05),
+            (0.2, 0.05, 0.055), (0.08, 0.17, 0.05),
+            (-0.08, 0.12, 0.06), (-0.2, 0.08, 0.045),
+        ):
+            self.add_cat_accessory_part(
+                "sphere",
+                (x + offset_x, 0.15, z + offset_z),
+                (size * 1.7, size, size),
+                "#BE955F",
+            )
+
+    def build_litter_box(self, x, z):
+        self.add_cat_accessory_part(
+            "cube",
+            (x, 0.1, z),
+            (1.45, 0.2, 1.0),
+            "#9E9184",
+        )
+        self.add_cat_accessory_part(
+            "sphere",
+            (x, 0.205, z),
+            (1.23, 0.12, 0.78),
+            "#D6C19A",
+        )
+        wall_color = "#B9AA9A"
+        walls = (
+            ((x, 0.22, z - 0.45), (1.45, 0.16, 0.1)),
+            ((x, 0.29, z + 0.45), (1.45, 0.3, 0.1)),
+            ((x - 0.675, 0.27, z), (0.1, 0.25, 0.8)),
+            ((x + 0.675, 0.27, z), (0.1, 0.25, 0.8)),
+        )
+        for position, scale in walls:
+            self.add_cat_accessory_part(
+                "cube",
+                position,
+                scale,
+                wall_color,
+            )
+        for offset_x in (-0.66, 0.66):
+            for offset_z in (-0.43, 0.43):
+                self.add_cat_accessory_part(
+                    "sphere",
+                    (x + offset_x, 0.27, z + offset_z),
+                    (0.15, 0.28, 0.15),
+                    wall_color,
+                )
+        sand_colors = ("#C8B188", "#D7C39B", "#BFA77C")
+        for row in range(5):
+            for column in range(7):
+                offset_x = (column - 3) * 0.15
+                offset_z = (row - 2) * 0.12 + (row % 2) * 0.025
+                if (offset_x / 0.56) ** 2 + (offset_z / 0.34) ** 2 <= 1:
+                    self.add_cat_accessory_part(
+                        "sphere",
+                        (x + offset_x, 0.26, z + offset_z),
+                        (0.035, 0.014, 0.028),
+                        sand_colors[(row + column) % len(sand_colors)],
+                    )
+
+    def add_cat_tower_platform(
+        self,
+        x,
+        z,
+        bottom_y,
+        width,
+        depth,
+        color_hex="#D9C6A4",
+    ):
+        return self.add_cat_accessory_part(
+            create_rounded_platform_mesh(width, depth, 0.14, 0.14),
+            (x, bottom_y, z),
+            (1, 1, 1),
+            color_hex,
+        )
+
+    def add_cat_tower_pillar(self, x, z, top_y, floor_y=0.2):
+        height = top_y - floor_y
+        self.add_cat_accessory_part(
+            Cylinder(resolution=24),
+            (x, floor_y, z),
+            (0.4, height, 0.4),
+            "#CBB58F",
+        )
+        self.add_cat_accessory_part(
+            create_helical_rope_mesh(
+                turns=max(12, round(height * 11)),
+                height=height,
+                radius=0.19,
+            ),
+            (x, floor_y, z),
+            (1, 1, 1),
+            "#D9C6A4",
+        )
+
+    def build_cat_tree(self, x, z):
+        self.add_cat_accessory_part(
+            create_rounded_platform_mesh(3.0, 1.65, 0.18, 0.2),
+            (x, 0, z),
+            (1, 1, 1),
+            "#B8946B",
+        )
+        self.add_cat_accessory_part(
+            create_rounded_platform_mesh(2.92, 1.57, 0.055, 0.17),
+            (x, 0.16, z),
+            (1, 1, 1),
+            "#E2D2B5",
+        )
+
+        for offset_x, offset_z, top_y in (
+            (-1.05, 0.5, 7.86),
+            (1.05, 0.5, 7.86),
+            (-1.05, -0.46, 3.58),
+            (1.05, -0.46, 4.41),
+            (1.05, 0.02, 7.86),
+            (-0.42, 0.02, 3.58),
+        ):
+            self.add_cat_tower_pillar(x + offset_x, z + offset_z, top_y)
+
+        self.add_cat_tower_platform(
+            x - 0.44, z + 0.02, 2.0, 1.14, 1.08, "#D5C09A",
+        )
+        self.add_cat_tower_platform(
+            x + 0.32, z + 0.18, 2.18, 1.3, 0.98, "#E4D4B8",
+        )
+        self.add_cat_tower_platform(
+            x - 0.42, z + 0.02, 3.58, 1.25, 1.08, "#DCCAA8",
+        )
+        self.add_cat_tower_platform(
+            x + 0.32, z + 0.18, 4.41, 1.22, 1.02, "#E4D4B8",
+        )
+
+        tunnel_length = 0.92
+        tunnel_radius = 0.43
+        tunnel_x = x - 0.42
+        tunnel_y = 4.15
+        tunnel_z = z + 0.02 - tunnel_length / 2
+        self.add_cat_accessory_part(
+            create_open_tunnel_mesh(
+                length=tunnel_length,
+                outer_radius=tunnel_radius,
+            ),
+            (tunnel_x, tunnel_y, tunnel_z),
+            (1, 1, 1),
+            "#B58D5E",
+        )
+        for slat_index in range(16):
+            angle = 2 * math.pi * slat_index / 16
+            self.add_cat_accessory_part(
+                "cube",
+                (
+                    tunnel_x + tunnel_radius * math.cos(angle),
+                    tunnel_y + tunnel_radius * math.sin(angle),
+                    tunnel_z + tunnel_length / 2,
+                ),
+                (0.075, 0.055, tunnel_length * 0.84),
+                ("#D2B586", "#C5A576", "#DCC69F")[slat_index % 3],
+                rotation=(0, 0, math.degrees(angle) + 90),
+            )
+        for end_z in (tunnel_z, tunnel_z + tunnel_length):
+            self.add_cat_accessory_part(
+                create_torus_mesh(0.385, 0.045),
+                (tunnel_x, tunnel_y, end_z),
+                (1, 1, 1),
+                "#E0C89E",
+                rotation=(90, 0, 0),
+            )
+
+        condo_x = x + 0.32
+        condo_z = z + 0.18
+        condo_width = 1.0
+        condo_height = 0.84
+        condo_depth = 0.86
+        condo_bottom = 4.55
+        condo_y = condo_bottom + condo_height / 2
+        self.add_cat_accessory_part(
+            "cube",
+            (condo_x, condo_bottom + 0.04, condo_z),
+            (condo_width, 0.08, condo_depth),
+            "#D0B48A",
+        )
+        self.add_cat_accessory_part(
+            "cube",
+            (condo_x, condo_bottom + condo_height - 0.04, condo_z),
+            (condo_width, 0.08, condo_depth),
+            "#D0B48A",
+        )
+        self.add_cat_accessory_part(
+            "cube",
+            (condo_x, condo_y, condo_z + condo_depth / 2 - 0.04),
+            (condo_width, condo_height - 0.16, 0.08),
+            "#C5A477",
+        )
+        self.add_cat_accessory_part(
+            "cube",
+            (condo_x + condo_width / 2 - 0.04, condo_y, condo_z),
+            (0.08, condo_height - 0.16, condo_depth - 0.16),
+            "#C5A477",
+        )
+        self.add_cat_accessory_part(
+            create_square_panel_with_circular_hole_mesh(
+                condo_depth - 0.12,
+                condo_height - 0.12,
+                0.19,
+            ),
+            (condo_x - condo_width / 2 + 0.04, condo_y, condo_z),
+            (1, 1, 1),
+            "#D0B48A",
+            rotation=(0, -90, 0),
+        )
+        front_z = condo_z - condo_depth / 2
+        self.add_cat_accessory_part(
+            create_square_panel_with_circular_hole_mesh(
+                condo_width - 0.08,
+                condo_height - 0.08,
+                0.22,
+            ),
+            (condo_x, condo_y, front_z),
+            (1, 1, 1),
+            "#DCC69F",
+        )
+        self.add_cat_accessory_part(
+            "sphere",
+            (condo_x, condo_y, condo_z + condo_depth / 2 - 0.075),
+            (0.36, 0.36, 0.025),
+            "#57473A",
+        )
+        self.add_cat_accessory_part(
+            "sphere",
+            (
+                condo_x + condo_width / 2 - 0.075,
+                condo_y,
+                condo_z,
+            ),
+            (0.025, 0.34, 0.34),
+            "#57473A",
+        )
+        self.add_cat_accessory_part(
+            create_torus_mesh(0.22, 0.025),
+            (condo_x, condo_y, front_z - 0.025),
+            (1, 1, 1),
+            "#E8D3AF",
+            rotation=(90, 0, 0),
+        )
+        self.add_cat_accessory_part(
+            create_torus_mesh(0.19, 0.022),
+            (condo_x - condo_width / 2 - 0.025, condo_y, condo_z),
+            (1, 1, 1),
+            "#E8D3AF",
+            rotation=(0, 0, 90),
+        )
+
+        hammock_x = x - 0.12
+        hammock_z = z - 0.38
+        hammock_y = 3.35
+        self.add_cat_accessory_part(
+            create_hammock_mesh(1.05, 0.66, 0.32),
+            (hammock_x, hammock_y, hammock_z),
+            (1, 1, 1),
+            "#D7C6A8",
+        )
+        for offset_z in (-0.31, 0.31):
+            self.add_cat_accessory_part(
+                Cylinder(resolution=16),
+                (
+                    hammock_x + 0.525,
+                    hammock_y,
+                    hammock_z + offset_z,
+                ),
+                (0.055, 1.05, 0.055),
+                "#C8A97A",
+                rotation=(0, 0, 90),
+            )
+        for offset_x in (-0.54, 0.54):
+            self.add_cat_accessory_part(
+                Cylinder(resolution=12),
+                (hammock_x + offset_x, hammock_y - 0.4, hammock_z),
+                (0.035, 0.43, 0.035),
+                "#D9C6A4",
+            )
+
+        for step_x, step_z, bottom_y, width, depth in (
+            (x + 1.05, z - 0.44, 0.88, 0.9, 0.67),
+            (x + 1.05, z - 0.08, 1.66, 0.84, 0.65),
+            (x + 1.3, z + 0.3, 2.48, 0.72, 0.62),
+            (x + 1.05, z + 0.28, 3.34, 0.78, 0.64),
+            (x + 1.05, z - 0.3, 4.15, 0.76, 0.62),
+            (x + 1.05, z + 0.08, 4.96, 0.72, 0.6),
+            (x + 1.05, z + 0.38, 5.77, 0.7, 0.58),
+            (x + 1.05, z + 0.02, 6.58, 0.68, 0.56),
+            (x + 1.05, z - 0.34, 7.36, 0.68, 0.56),
+        ):
+            self.add_cat_tower_platform(
+                step_x,
+                step_z,
+                bottom_y,
+                width,
+                depth,
+                "#D8C5A5",
+            )
+
+        top_x = x
+        top_z = z + 0.2
+        top_bottom = 7.86
+        top_width = 2.4
+        top_depth = 1.15
+        self.add_cat_tower_platform(
+            top_x,
+            top_z,
+            top_bottom,
+            top_width,
+            top_depth,
+            "#E7D7BC",
+        )
+        dome = self.add_cat_accessory_part(
+            create_glass_hemisphere_mesh(0.56),
+            (top_x, top_bottom, top_z),
+            (1, 1, 1),
+            "#A9D9E7",
+        )
+        dome.alpha = 0.34
+        self.add_cat_accessory_part(
+            create_torus_mesh(0.56, 0.025),
+            (top_x, top_bottom, top_z),
+            (1, 1, 1),
+            "#D4E8E8",
+        ).alpha = 0.6
+
+        rail_base_y = top_bottom + 0.14
+        front_rail_z = top_z - top_depth / 2 + 0.09
+        back_rail_z = top_z + top_depth / 2 - 0.09
+        for rail_z in (front_rail_z, back_rail_z):
+            for offset_x in (-0.98, -0.65, -0.32, 0, 0.32, 0.65, 0.98):
+                self.add_cat_accessory_part(
+                    Cylinder(resolution=10),
+                    (top_x + offset_x, rail_base_y, rail_z),
+                    (0.045, 0.32, 0.045),
+                    "#C7A77B",
+                )
+            self.add_cat_accessory_part(
+                "cube",
+                (top_x, rail_base_y + 0.32, rail_z),
+                (top_width - 0.12, 0.045, 0.05),
+                "#D9C29D",
+            )
+        for rail_x in (
+            top_x - top_width / 2 + 0.08,
+            top_x + top_width / 2 - 0.08,
+        ):
+            for offset_z in (-0.28, 0, 0.28):
+                self.add_cat_accessory_part(
+                    Cylinder(resolution=10),
+                    (rail_x, rail_base_y, top_z + offset_z),
+                    (0.045, 0.32, 0.045),
+                    "#C7A77B",
+                )
+            self.add_cat_accessory_part(
+                "cube",
+                (rail_x, rail_base_y + 0.32, top_z),
+                (0.05, 0.045, top_depth - 0.16),
+                "#D9C29D",
+            )
+
+        toy_x = top_x - 0.88
+        toy_z = front_rail_z
+        self.add_cat_accessory_part(
+            Cylinder(resolution=12),
+            (toy_x, top_bottom - 0.25, toy_z),
+            (0.018, 0.25, 0.018),
+            "#B89A73",
+        )
+        self.add_cat_accessory_part(
+            "sphere",
+            (toy_x, top_bottom - 0.34, toy_z),
+            (0.19, 0.19, 0.19),
+            "#D88E91",
+        )
+
     def add_cat_part(
         self,
         model,
@@ -455,48 +1424,204 @@ class CatDesigner(Entity):
         return part
 
     def build_cat(self):
-        model_path = Path(__file__).with_name("assets") / "cat_reference.glb"
-        reference_parts = load_reference_cat_meshes(model_path)
         self.cat_root = Entity(
-            position=(1.15, 0.08, 0.25),
-            scale=self.cat_base_scale * self.cat_zoom,
+            position=(1.15, self.cat_floor_y, 0.25),
+            scale=self.cat_base_scale,
+            rotation=(0, self.initial_cat_rotation, 0),
         )
 
-        body_mesh, body_center = reference_parts["default"]
-        body_vertices = np.asarray(body_mesh.vertices) + np.asarray(body_center)
-        triangle_indices = np.asarray(body_mesh.triangles, dtype=np.int32)
-        triangle_vertices = body_vertices[triangle_indices]
-        self.body_surface_triangles = triangle_vertices
-        self.add_cat_part(body_mesh, body_center, (1, 1, 1), "fur")
+        self.body_surface_center = np.asarray((0, 0.5, 0.18))
+        self.body_surface_radii = np.asarray((0.34, 0.27, 0.48))
+        for x, y, z, scale, phase in (
+            (-0.19, 0.28, -0.22, (0.18, 0.34, 0.18), 0),
+            (0.19, 0.28, -0.22, (0.18, 0.34, 0.18), math.pi),
+            (-0.19, 0.28, 0.52, (0.18, 0.34, 0.18), math.pi),
+            (0.19, 0.28, 0.52, (0.18, 0.34, 0.18), 0),
+        ):
+            leg = Entity(parent=self.cat_root, position=(x, y, z))
+            self.add_cat_part(
+                "sphere",
+                (0, -0.06, 0),
+                scale,
+                "fur",
+                parent=leg,
+            )
+            self.add_cat_part(
+                "sphere",
+                (0, -0.25, -0.09 if z < 0 and x < 0 else -0.035),
+                (0.22, 0.12, 0.25),
+                "fur",
+                parent=leg,
+            )
+            self.legs.append((leg, phase))
+        self.add_cat_part(
+            "sphere",
+            tuple(self.body_surface_center),
+            tuple(self.body_surface_radii * 2),
+            "fur",
+        )
+        self.add_cat_part(
+            "sphere",
+            (0, 0.48, -0.255),
+            (0.48, 0.48, 0.09),
+            color_hex="#FFFDFB",
+        )
+        for side in (-1, 1):
+            self.add_cat_part(
+                "sphere",
+                (side * 0.18, 0.49, -0.14),
+                (0.28, 0.34, 0.32),
+                "fur",
+            )
+        tail_points = (
+            (0, 0.34, 0.58),
+            (-0.06, 0.27, 0.77),
+            (-0.18, 0.2, 0.98),
+            (-0.34, 0.15, 1.18),
+            (-0.48, 0.14, 1.34),
+        )
+        tail_base = tail_points[0]
+        relative_tail_points = tuple(
+            tuple(value - origin for value, origin in zip(point, tail_base))
+            for point in tail_points
+        )
+        self.tail_root = Entity(
+            parent=self.cat_root,
+            position=tail_base,
+        )
+        self.add_cat_part(
+            create_curved_tail_mesh(relative_tail_points),
+            (0, 0, 0),
+            (1, 1, 1),
+            "fur",
+            parent=self.tail_root,
+        )
+        self.add_cat_part(
+            "sphere",
+            relative_tail_points[-1],
+            (0.18, 0.18, 0.18),
+            "fur",
+            parent=self.tail_root,
+        )
 
-        iris_mesh, iris_center = reference_parts["eye_green"]
-        pupil_mesh, pupil_center = reference_parts["eye_black"]
-        nose_mesh, nose_center = reference_parts["nose"]
+        head_center = (0, 0.76, -0.28)
         self.head = Entity(
             parent=self.cat_root,
-            position=iris_center,
+            position=head_center,
+            rotation_x=self.head_base_pitch,
         )
-        self.head.collider = SphereCollider(self.head, radius=0.13)
+        self.head.collider = SphereCollider(self.head, radius=0.38)
         self.add_cat_part(
-            iris_mesh,
-            iris_center,
-            (1, 1, 1),
-            color_key="eye",
+            "sphere", (0, 0, 0), (0.78, 0.72, 0.68), "fur", parent=self.head,
         )
-        self.pupils.append(
+        for side in (-1, 1):
             self.add_cat_part(
-                pupil_mesh,
-                pupil_center,
-                (1, 1, 1),
-                color_key="pupil",
+                "sphere",
+                (side * 0.27, -0.13, -0.08),
+                (0.24, 0.23, 0.22),
+                "fur",
+                parent=self.head,
             )
+            self.add_cat_part(
+                "sphere",
+                (side * 0.24, 0.32, -0.015),
+                (0.27, 0.38, 0.2),
+                "fur",
+                parent=self.head,
+                rotation=(4, 0, -side * 16),
+            )
+            self.add_cat_part(
+                "sphere",
+                (side * 0.24, 0.32, -0.132),
+                (0.16, 0.25, 0.055),
+                "inner_ear",
+                parent=self.head,
+                rotation=(4, 0, -side * 16),
+            )
+            self.add_cat_part(
+                "sphere",
+                (side * 0.15, 0.04, -0.31),
+                (0.19, 0.23, 0.09),
+                color_hex="#FFF8EC",
+                parent=self.head,
+            )
+            self.add_cat_part(
+                "sphere",
+                (side * 0.15, 0.04, -0.365),
+                (0.13, 0.17, 0.06),
+                color_key="eye",
+                parent=self.head,
+            )
+            pupil = self.add_cat_part(
+                "sphere",
+                (side * 0.15, 0.04, -0.405),
+                (0.065, 0.13, 0.035),
+                color_key="pupil",
+                parent=self.head,
+            )
+            pupil.base_pupil_scale = (0.065, 0.13, 0.035)
+            self.pupils.append(pupil)
+            self.add_cat_part(
+                "sphere",
+                (side * 0.15 - side * 0.035, 0.09, -0.438),
+                (0.035, 0.045, 0.018),
+                color_hex="#FFFFFF",
+                parent=self.head,
+            )
+            self.add_cat_part(
+                "sphere",
+                (side * 0.075, -0.15, -0.31),
+                (0.16, 0.11, 0.1),
+                color_hex="#FFFDFB",
+                parent=self.head,
+            )
+            self.add_cat_part(
+                "sphere",
+                (side * 0.17, -0.15, -0.397),
+                (0.012, 0.012, 0.008),
+                color_hex="#8B6557",
+                parent=self.head,
+            )
+            self.add_cat_part(
+                "cube",
+                (side * 0.032, -0.205, -0.397),
+                (0.07, 0.012, 0.006),
+                color_hex="#704B4B",
+                parent=self.head,
+                rotation=(0, 0, side * 20),
+            )
+        self.add_cat_part(
+            Cone(resolution=24),
+            (0, -0.105, -0.405),
+            (0.09, 0.075, 0.055),
+            color_key="nose",
+            parent=self.head,
+            rotation=(-90, 0, 0),
         )
         self.add_cat_part(
-            nose_mesh,
-            nose_center,
-            (1, 1, 1),
-            color_key="nose",
+            "sphere",
+            (0, -0.075, -0.355),
+            (0.14, 0.28, 0.045),
+            color_hex="#FFFDFB",
+            parent=self.head,
         )
+        for side in (-1, 1):
+            for index, offset in enumerate((0.0, 0.055, -0.055)):
+                start = (side * 0.24, -0.15 + offset, -0.34)
+                middle = (side * 0.37, -0.15 + offset * 1.5, -0.35)
+                end = (side * (0.52 + index * 0.015), -0.15 + offset * 2, -0.36)
+                whisker = create_curved_tail_mesh(
+                    (start, middle, end),
+                    radius=0.004,
+                    segments=6,
+                )
+                self.add_cat_part(
+                    whisker,
+                    (0, 0, 0),
+                    (1, 1, 1),
+                    color_hex="#F4F0EA",
+                    parent=self.head,
+                )
 
     def build_ui(self):
         self.editor_ui = Entity(parent=camera.ui)
@@ -577,23 +1702,16 @@ class CatDesigner(Entity):
         )
         self.rotation_text = Text(
             parent=self.editor_ui,
-            text="회전: 0° (좌우 드래그)",
+            text="회전: {}° (좌우 드래그)".format(self.initial_cat_rotation),
             position=(0.19, -0.34, -0.04),
             scale=0.62,
-            color=color.hex("#4B4547"),
-        )
-        self.zoom_text = Text(
-            parent=self.editor_ui,
-            text="확대: 100% (두 손가락 스크롤)",
-            position=(0.19, -0.28, -0.04),
-            scale=0.52,
             color=color.hex("#4B4547"),
         )
         self.rotation_slider = Slider(
             parent=self.editor_ui,
             min=0,
             max=360,
-            default=0,
+            default=self.initial_cat_rotation,
             height=0.018,
             dynamic=True,
             bar_color=color.hex("#D8B89A"),
@@ -1195,11 +2313,7 @@ class CatDesigner(Entity):
         )
 
     def input(self, key):
-        if key == "scroll up":
-            self.zoom_cat(1.1)
-        elif key == "scroll down":
-            self.zoom_cat(1 / 1.1)
-        elif key == "left mouse down":
+        if key == "left mouse down":
             self.rotation_drag_active = (
                 mouse.position.x > -0.25
                 and mouse.position.y > -0.24
@@ -1214,16 +2328,6 @@ class CatDesigner(Entity):
                 return True
             entity = entity.parent
         return False
-
-    def zoom_cat(self, factor):
-        self.cat_zoom = min(
-            max(self.cat_zoom * factor, self.cat_zoom_min),
-            self.cat_zoom_max,
-        )
-        self.cat_root.scale = self.cat_base_scale * self.cat_zoom
-        self.zoom_text.text = "확대: {}% (두 손가락 스크롤)".format(
-            round(self.cat_zoom * 100),
-        )
 
     def add_button(self, label, position, scale, action, color_hex="#E6AFC4"):
         button = Button(
@@ -1240,10 +2344,16 @@ class CatDesigner(Entity):
         return button
 
     def choose_color(self, key):
+        labels = {
+            "fur": "털",
+            "eye": "눈",
+            "pupil": "동공",
+            "nose": "코",
+        }
         selected_color = colorchooser.askcolor(
             color=self.colors[key],
             title="{} 색 선택".format(
-                {"fur": "털", "eye": "눈", "pupil": "동공", "nose": "코"}[key],
+                labels[key],
             ),
         )[1]
         if selected_color is None:
@@ -1252,7 +2362,7 @@ class CatDesigner(Entity):
         self.colors[key] = selected_color.upper()
         self.update_color_parts()
         self.status_text.text = "{} 색상을 적용했습니다.".format(
-            {"fur": "털", "eye": "눈", "pupil": "동공", "nose": "코"}[key],
+            labels[key],
         )
 
     def update_color_parts(self):
@@ -1280,7 +2390,11 @@ class CatDesigner(Entity):
         }
         for pupil in self.pupils:
             width_factor, height_factor = shape_scales[self.pupil_shape]
-            pupil.scale = (width_factor, height_factor, 1)
+            pupil.scale = (
+                pupil.base_pupil_scale[0] * width_factor,
+                pupil.base_pupil_scale[1] * height_factor,
+                pupil.base_pupil_scale[2],
+            )
 
     def cycle_pattern(self):
         index = (self.patterns.index(self.pattern) + 1) % len(self.patterns)
@@ -1293,28 +2407,65 @@ class CatDesigner(Entity):
             destroy(part)
         self.pattern_parts.clear()
 
-        def add_mark(x, y, width, height, color_hex):
+        def add_mark(y, z, width, height, color_hex):
             for side in (-1, 1):
-                surface_depths = []
-                for angle in np.linspace(0, 2 * math.pi, 17)[:-1]:
-                    sample_x = x + width * 0.44 * math.cos(angle)
-                    sample_y = y + height * 0.44 * math.sin(angle)
-                    depths = self.get_body_surface_depths(sample_x, sample_y)
-                    surface_depths.extend(side * depth for depth in depths)
+                vertices = [(0, y, z)]
+                rings = 5
+                segments = 32
+                for ring in range(1, rings + 1):
+                    radius = ring / rings
+                    for segment in range(segments):
+                        angle = 2 * math.pi * segment / segments
+                        sample_y = y + width * 0.5 * radius * math.cos(angle)
+                        sample_z = z + height * 0.5 * radius * math.sin(angle)
+                        depths = self.get_body_surface_depths(
+                            sample_y, sample_z,
+                        )
+                        if not depths:
+                            raise ValueError(
+                                "Pattern mark is outside the cat body",
+                            )
+                        depth = max(side * value for value in depths)
+                        vertices.append(
+                            (side * (depth + 0.002), sample_y, sample_z),
+                        )
 
-                center_depths = self.get_body_surface_depths(x, y)
-                surface_depths.extend(side * depth for depth in center_depths)
-                if not surface_depths:
-                    raise ValueError(
-                        "Pattern mark is outside the reference cat body",
+                center_depths = self.get_body_surface_depths(y, z)
+                if not center_depths:
+                    raise ValueError("Pattern mark is outside the cat body")
+                center_depth = max(side * value for value in center_depths)
+                vertices[0] = (side * (center_depth + 0.002), y, z)
+                triangles = []
+                for segment in range(segments):
+                    triangles.append(
+                        (0, 1 + segment, 1 + (segment + 1) % segments)
                     )
-
-                z = side * (max(surface_depths) + 0.001)
+                for ring in range(1, rings):
+                    inner_start = 1 + (ring - 1) * segments
+                    outer_start = 1 + ring * segments
+                    for segment in range(segments):
+                        next_segment = (segment + 1) % segments
+                        triangles.extend(
+                            (
+                                (inner_start + segment,
+                                 outer_start + segment,
+                                 outer_start + next_segment),
+                                (inner_start + segment,
+                                 outer_start + next_segment,
+                                 inner_start + next_segment),
+                            )
+                        )
+                mark_mesh = Mesh(
+                    vertices=vertices,
+                    triangles=triangles,
+                    normals=[(side, 0, 0)] * len(vertices),
+                )
+                mark_mesh.setTwoSided(True)
                 self.pattern_parts.append(
                     self.add_cat_part(
-                        create_flat_ellipse_mesh(reverse=side < 0),
-                        (x, y, z),
-                        (width, height, 1),
+                        mark_mesh,
+                        (0, 0, 0),
+                        (1, 1, 1),
                         color_hex=color_hex,
                         parent=self.cat_root,
                         shader=unlit_shader,
@@ -1322,55 +2473,65 @@ class CatDesigner(Entity):
                 )
 
         if self.pattern == "줄무늬":
-            for x in (-0.22, -0.08, 0.06):
-                add_mark(x, 0.53, 0.06, 0.16, "#8A7568")
-        elif self.pattern == "점무늬":
-            for x, y in (
-                (-0.22, 0.52), (-0.12, 0.58), (0, 0.52),
-                (0.12, 0.56), (-0.18, 0.46), (0.04, 0.46),
+            for z in (-0.02, 0.16, 0.34, 0.5):
+                add_mark(0.5, z, 0.15, 0.075, "#707980")
+            add_mark(0.58, 0.43, 0.12, 0.12, "#858D93")
+            add_mark(0.48, -0.02, 0.12, 0.1, "#858D93")
+            for side in (-1, 1):
+                for index in range(2):
+                    mark = self.add_cat_part(
+                        "sphere",
+                        (side * (0.055 + index * 0.055), 0.2, -0.3),
+                        (0.025, 0.11, 0.012),
+                        color_hex="#707980",
+                        parent=self.head,
+                        rotation=(0, 0, -side * 18),
+                    )
+                    self.pattern_parts.append(mark)
+            center_mark = self.add_cat_part(
+                "sphere",
+                (0, 0.27, -0.294),
+                (0.022, 0.09, 0.012),
+                color_hex="#707980",
+                parent=self.head,
+            )
+            self.pattern_parts.append(center_mark)
+            for position in (
+                (-0.09, -0.07, 0.21),
+                (-0.17, -0.14, 0.42),
+                (-0.3, -0.19, 0.62),
             ):
-                add_mark(x, y, 0.06, 0.06, "#9B8374")
+                tail_mark = self.add_cat_part(
+                    "sphere",
+                    position,
+                    (0.105, 0.035, 0.105),
+                    color_hex="#707980",
+                    parent=self.tail_root,
+                )
+                self.pattern_parts.append(tail_mark)
+        elif self.pattern == "점무늬":
+            for y, z in (
+                (0.45, -0.02), (0.55, 0.16), (0.45, 0.34),
+                (0.55, 0.5),
+            ):
+                add_mark(y, z, 0.06, 0.06, "#707980")
         elif self.pattern == "삼색":
-            add_mark(-0.18, 0.54, 0.15, 0.13, "#514A46")
-            add_mark(0.12, 0.5, 0.13, 0.11, "#F0E0BD")
+            add_mark(0.57, 0.43, 0.12, 0.16, "#765448")
+            add_mark(0.43, -0.04, 0.12, 0.15, "#F0D8B8")
 
-    def get_body_surface_depths(self, x, y):
-        triangles = self.body_surface_triangles
-        point_a = triangles[:, 0, :2]
-        point_b = triangles[:, 1, :2]
-        point_c = triangles[:, 2, :2]
-        denominator = (
-            (point_b[:, 1] - point_c[:, 1])
-            * (point_a[:, 0] - point_c[:, 0])
-            + (point_c[:, 0] - point_b[:, 0])
-            * (point_a[:, 1] - point_c[:, 1])
+    def get_body_surface_depths(self, y, z):
+        relative_x = (
+            (y - self.body_surface_center[1]) / self.body_surface_radii[1]
         )
-        valid = np.abs(denominator) > 1e-12
-        denominator = np.where(valid, denominator, 1)
-        weight_b = (
-            (point_b[:, 1] - point_c[:, 1]) * (x - point_c[:, 0])
-            + (point_c[:, 0] - point_b[:, 0]) * (y - point_c[:, 1])
-        ) / denominator
-        weight_c = (
-            (point_c[:, 1] - point_a[:, 1]) * (x - point_c[:, 0])
-            + (point_a[:, 0] - point_c[:, 0]) * (y - point_c[:, 1])
-        ) / denominator
-        weight_a = 1 - weight_b - weight_c
-        inside = (
-            valid
-            & (weight_a >= -1e-6)
-            & (weight_b >= -1e-6)
-            & (weight_c >= -1e-6)
+        relative_y = (
+            (z - self.body_surface_center[2]) / self.body_surface_radii[2]
         )
-        if not np.any(inside):
+        remaining = 1 - relative_x ** 2 - relative_y ** 2
+        if remaining < 0:
             return ()
-
-        weights = np.column_stack(
-            (weight_a[inside], weight_b[inside], weight_c[inside]),
-        )
-        return tuple(
-            np.sum(triangles[inside, :, 2] * weights, axis=1)
-        )
+        depth = self.body_surface_radii[0] * math.sqrt(remaining)
+        center_depth = self.body_surface_center[0]
+        return center_depth - depth, center_depth + depth
 
     def update_style_controls(self):
         self.pupil_button.text = "동공 모양: {}".format(self.pupil_shape)
@@ -1378,21 +2539,21 @@ class CatDesigner(Entity):
 
     def randomize(self):
         self.colors["fur"] = random.choice(
-            ["#FFFDF8", "#F3C47F", "#A9A29A", "#D8A47F",
-             "#D9BFA5", "#7C6C63", "#E8DFC6", "#B55F55"],
+            ["#A7ADB2", "#8F989F", "#C0C3C4", "#D7D1C9",
+             "#777F86", "#B5A79D", "#E2DDD5"],
         )
         self.colors["eye"] = random.choice(
-            ["#79A85B", "#59A0C5", "#D3A43A", "#87A96B",
-             "#8C79A8", "#70C1A2", "#3A211C"],
+            ["#B98A55", "#9EAD78", "#6F9EA0", "#C49A59",
+             "#879C73", "#A88668"],
         )
         self.colors["pupil"] = random.choice(
             ["#171717", "#263238", "#101010"],
         )
         self.colors["nose"] = random.choice(
-            ["#C86A75", "#A67872", "#D39AA5", "#3A211C"],
+            ["#D98991", "#C77C83", "#DBA0A0", "#B97976"],
         )
         self.colors["inner_ear"] = random.choice(
-            ["#F5A4A1", "#E6A2A8", "#C98D86", "#F1BDC1"],
+            ["#D9979B", "#E2A6A7", "#C98D91", "#E8B8B8"],
         )
         self.update_color_parts()
         self.pupil_shape = random.choice(self.pupil_shapes)
@@ -1453,6 +2614,107 @@ class CatDesigner(Entity):
             return
         self.status_text.text = "이미지를 저장했습니다: {}".format(output_path.name)
 
+    def choose_walk_target(self):
+        x_min, x_max, z_min, z_max = self.walk_bounds
+        for _ in range(24):
+            angle = random.uniform(0, 2 * math.pi)
+            distance = random.uniform(1.0, 3.6)
+            target_x = min(
+                max(self.cat_root.x + math.cos(angle) * distance, x_min),
+                x_max,
+            )
+            target_z = min(
+                max(self.cat_root.z + math.sin(angle) * distance, z_min),
+                z_max,
+            )
+            target_distance = math.hypot(
+                target_x - self.cat_root.x,
+                target_z - self.cat_root.z,
+            )
+            if target_distance > 0.5:
+                self.walk_target = (target_x, target_z)
+                self.walk_state = "WALK"
+                return
+
+        raise RuntimeError("Unable to choose a valid cat walking target")
+
+    def update_walking(self, delta_time):
+        dt = min(max(delta_time, 0), 0.1)
+        self.walk_clock += dt
+
+        if self.walk_state == "IDLE":
+            self.walk_state_timer -= dt
+            if self.walk_state_timer <= 0:
+                self.choose_walk_target()
+        elif self.walk_state == "WALK":
+            if self.walk_target is None:
+                raise RuntimeError("WALK state requires a target")
+            delta_x = self.walk_target[0] - self.cat_root.x
+            delta_z = self.walk_target[1] - self.cat_root.z
+            distance = math.hypot(delta_x, delta_z)
+            if distance <= 0.15:
+                self.walk_state = "IDLE"
+                self.walk_target = None
+                self.walk_state_timer = random.uniform(1.5, 3.5)
+            else:
+                target_rotation = math.degrees(
+                    math.atan2(-delta_x, -delta_z),
+                )
+                rotation_delta = (
+                    (target_rotation - self.cat_root.rotation_y + 180) % 360
+                    - 180
+                )
+                turn_amount = 1 - math.exp(-self.walk_turn_response * dt)
+                self.cat_root.rotation_y = (
+                    self.cat_root.rotation_y + rotation_delta * turn_amount
+                ) % 360
+                movement_alignment = max(
+                    0.15,
+                    math.cos(math.radians(rotation_delta)),
+                )
+                step = min(
+                    self.walk_speed * dt * movement_alignment,
+                    distance,
+                )
+                x_min, x_max, z_min, z_max = self.walk_bounds
+                self.cat_root.x = min(
+                    max(self.cat_root.x + delta_x / distance * step, x_min),
+                    x_max,
+                )
+                self.cat_root.z = min(
+                    max(self.cat_root.z + delta_z / distance * step, z_min),
+                    z_max,
+                )
+                self.walk_phase += dt * 8
+        else:
+            raise ValueError("Unknown walking state: {}".format(self.walk_state))
+
+        target_blend = 1 if self.walk_state == "WALK" else 0
+        self.walk_blend += (
+            target_blend - self.walk_blend
+        ) * min(dt * 6, 1)
+        for leg, phase_offset in self.legs:
+            leg.rotation_x = (
+                math.sin(self.walk_phase + phase_offset)
+                * 24
+                * self.walk_blend
+            )
+        self.cat_root.y = (
+            self.cat_floor_y
+            + abs(math.sin(self.walk_phase * 2)) * 0.025 * self.walk_blend
+        )
+        self.head.rotation_x = self.head_base_pitch + (
+            math.sin(self.walk_phase * 2) * 2 * self.walk_blend
+        )
+        self.head.rotation_y = (
+            math.sin(self.walk_clock * 0.7) * 3 * (1 - self.walk_blend)
+        )
+        if self.tail_root is not None:
+            tail_sway = 4 + 8 * self.walk_blend
+            self.tail_root.rotation_z = (
+                math.sin(self.walk_clock * 1.7) * tail_sway
+            )
+
     def update(self):
         now = datetime.now()
         minute_key = now.strftime("%Y-%m-%d %H:%M")
@@ -1468,6 +2730,8 @@ class CatDesigner(Entity):
             angle = (self.cat_root.rotation_y + mouse.velocity.x * 180) % 360
             self.rotation_slider.value = angle
             self.rotate_cat()
+
+        self.update_walking(time.dt)
 
         hovered = mouse.hovered_entity == self.head
         if hovered:
