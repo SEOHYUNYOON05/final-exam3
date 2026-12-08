@@ -15,7 +15,6 @@ from ursina import (
     DirectionalLight,
     Entity,
     Mesh,
-    Slider,
     SphereCollider,
     Text,
     Ursina,
@@ -802,7 +801,6 @@ class CatDesigner(Entity):
         self.heart_particles = []
         self.heart_cooldown = 0
         self.head_rotation_target = 0
-        self.rotation_drag_active = False
         self.walk_state = "IDLE"
         self.walk_target = None
         self.walk_state_timer = random.uniform(1.2, 3.0)
@@ -855,9 +853,10 @@ class CatDesigner(Entity):
         self.add_room_part(
             "cube", (0, 4.2, 4.35), (14.5, 8.4, 0.18), "#F8E7EC",
         )
-        self.add_room_part(
+        floor = self.add_room_part(
             "cube", (0, -0.08, -0.5), (14.5, 0.16, 14), "#68452F",
         )
+        floor.collider = "box"
         self.build_wood_floor()
         self.add_room_part(
             "cube", (0, 0.18, 4.19), (14.5, 0.36, 0.12), "#EBD5DD",
@@ -1695,31 +1694,11 @@ class CatDesigner(Entity):
         )
         self.status_text = Text(
             parent=self.editor_ui,
-            text="머리에 마우스를 올리고 움직여 쓰다듬어 보세요",
+            text="원하는 곳을 클릭하면 고양이가 그쪽으로 이동해요",
             position=(-0.8, -0.43, -0.04),
             scale=0.4,
             color=color.hex("#665F57"),
         )
-        self.rotation_text = Text(
-            parent=self.editor_ui,
-            text="회전: {}° (좌우 드래그)".format(self.initial_cat_rotation),
-            position=(0.19, -0.34, -0.04),
-            scale=0.62,
-            color=color.hex("#4B4547"),
-        )
-        self.rotation_slider = Slider(
-            parent=self.editor_ui,
-            min=0,
-            max=360,
-            default=self.initial_cat_rotation,
-            height=0.018,
-            dynamic=True,
-            bar_color=color.hex("#D8B89A"),
-            position=(0.2, -0.43, -0.02),
-            scale=(1.2, 1, 1),
-        )
-        self.rotation_slider.knob.color = color.hex("#A66E45")
-        self.rotation_slider.on_value_changed = self.rotate_cat
         self.care_page = Entity(parent=camera.ui, enabled=False)
         Entity(
             parent=self.care_page,
@@ -1820,14 +1799,14 @@ class CatDesigner(Entity):
                     parent=page_panel,
                     text=task["name"],
                     position=(-0.04, row_y, -0.04),
-                    scale=0.74,
+                    scale=0.84,
                     color=color.hex("#302923"),
                 )
                 summary = Text(
                     parent=page_panel,
                     text="",
                     position=(-0.04, row_y - 0.055, -0.04),
-                    scale=0.48,
+                    scale=0.76,
                     color=color.hex("#65564A"),
                 )
                 self.schedule_summary_labels[task_id] = summary
@@ -2305,22 +2284,18 @@ class CatDesigner(Entity):
         self.editor_ui.enabled = False
         self.care_page.enabled = True
 
-    def rotate_cat(self):
-        angle = self.rotation_slider.value
-        self.cat_root.rotation_y = angle
-        self.rotation_text.text = "회전: {}° (좌우 드래그)".format(
-            int(round(angle)),
-        )
-
     def input(self, key):
-        if key == "left mouse down":
-            self.rotation_drag_active = (
-                mouse.position.x > -0.25
-                and mouse.position.y > -0.24
-                and not self.is_ui_entity(mouse.hovered_entity)
-            )
-        elif key == "left mouse up":
-            self.rotation_drag_active = False
+        if key != "left mouse down" or self.is_ui_entity(mouse.hovered_entity):
+            return
+        point = mouse.world_point
+        if point is None:
+            return
+        x_min, x_max, z_min, z_max = self.walk_bounds
+        self.walk_target = (
+            min(max(point.x, x_min), x_max),
+            min(max(point.z, z_min), z_max),
+        )
+        self.walk_state = "WALK"
 
     def is_ui_entity(self, entity):
         while entity is not None:
@@ -2725,11 +2700,6 @@ class CatDesigner(Entity):
             self.reminder_popup.enabled = False
             self.reminder_hide_at = None
             self.show_next_reminder()
-
-        if self.rotation_drag_active and mouse.left:
-            angle = (self.cat_root.rotation_y + mouse.velocity.x * 180) % 360
-            self.rotation_slider.value = angle
-            self.rotate_cat()
 
         self.update_walking(time.dt)
 
